@@ -927,6 +927,11 @@ a,button {
   color: #276340;
   font-size: 12px;
 }
+/* Turnstile is invisible unless Cloudflare asks for a tick; keep it out of the grid
+   (no extra gap) until then. script.js adds .is-visible when a tick is needed. */
+.turnstile-box:not(.is-visible) {
+  position: absolute;
+}
 .form-status:empty {
   display: none;
 }

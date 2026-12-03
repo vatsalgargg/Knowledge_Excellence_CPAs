@@ -663,6 +663,9 @@
                                 placeholder="How can we help you? (max 2,000 characters)"></textarea>
                             <span class="char-counter" id="msgCounter">0 / 2000</span>
                         </div>
+                        <!-- Cloudflare Turnstile: script.js loads it when the form comes near. It stays
+                             invisible unless Cloudflare needs the visitor to tick a box. -->
+                        <div class="turnstile-box" id="turnstileWidget" data-sitekey="0x4AAAAAAGdpFiJoV0lnkwQP"></div>
                         <button type="submit" class="btn btn-primary btn-block" id="submitBtn">
                             <i class="fas fa-paper-plane"></i> Send message
                         </button>

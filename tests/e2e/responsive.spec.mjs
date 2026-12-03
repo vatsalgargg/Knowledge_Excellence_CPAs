@@ -119,6 +119,7 @@ for (const size of SIZES) {
         // never covers the layout being measured. Reduced motion shows final positions.
         await page.addInitScript(() => { try { sessionStorage.setItem('kecpa:partner-pass', 'dismissed'); } catch {} });
         await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, route => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' }));
+        await page.route('https://challenges.cloudflare.com/**', route => route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.turnstile = { render() { return "w1"; }, reset() {} };' }));
         await page.emulateMedia({ reducedMotion: 'reduce' });
 
         const response = await page.goto(path);

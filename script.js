@@ -310,6 +310,72 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // ── Cloudflare Turnstile ──────────────────────────────────────────────────
+  // The script loads only when the form comes near the screen (or gets focus), so it
+  // never costs the first paint. Formspree checks each token with the secret key.
+  const tsBox = document.getElementById('turnstileWidget');
+  let tsLoading = null;
+  let tsWidgetId = null;
+  let tsToken = '';
+  let tsWaiters = [];
+  function setTurnstileToken(token) {
+    tsToken = token || '';
+    if (tsToken) { tsWaiters.forEach(fn => fn(tsToken)); tsWaiters = []; }
+  }
+  function loadTurnstile() {
+    if (!tsBox) return Promise.reject(new Error('no widget'));
+    if (tsLoading) return tsLoading;
+    tsLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true;
+      s.onload = resolve;
+      s.onerror = reject;
+      document.head.appendChild(s);
+    }).then(() => {
+      tsWidgetId = window.turnstile.render(tsBox, {
+        sitekey: tsBox.dataset.sitekey,
+        action: 'contact',
+        theme: 'light',
+        size: 'flexible',
+        appearance: 'interaction-only',
+        'refresh-expired': 'auto',
+        callback: setTurnstileToken,
+        'expired-callback': () => setTurnstileToken(''),
+        'error-callback': () => { setTurnstileToken(''); return true; },
+        'before-interactive-callback': () => tsBox.classList.add('is-visible'),
+        'after-interactive-callback': () => tsBox.classList.remove('is-visible'),
+      });
+    });
+    tsLoading.catch(() => secLog.warn('TURNSTILE_LOAD_FAILED'));
+    return tsLoading;
+  }
+  // Resolves with a token, or '' if none arrives in time.
+  function waitForTurnstileToken(ms) {
+    if (tsToken) return Promise.resolve(tsToken);
+    return new Promise(resolve => {
+      const done = token => { clearTimeout(timer); resolve(token); };
+      const timer = setTimeout(() => { tsWaiters = tsWaiters.filter(fn => fn !== done); resolve(''); }, ms);
+      tsWaiters.push(done);
+    });
+  }
+  function resetTurnstile() {
+    // A token works once only, so get a fresh one after every send.
+    setTurnstileToken('');
+    if (tsWidgetId !== null) { try { window.turnstile.reset(tsWidgetId); } catch { /* widget gone */ } }
+  }
+  if (contactForm && tsBox) {
+    contactForm.addEventListener('focusin', () => { loadTurnstile().catch(() => {}); }, { once: true });
+    if ('IntersectionObserver' in window) {
+      const tsObserver = new IntersectionObserver(entries => {
+        if (entries.some(en => en.isIntersecting)) { tsObserver.disconnect(); loadTurnstile().catch(() => {}); }
+      }, { rootMargin: '600px 0px' });
+      tsObserver.observe(contactForm);
+    } else {
+      loadTurnstile().catch(() => {});
+    }
+  }
+
   if (contactForm) {
     contactForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -353,13 +419,27 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // 4. Sanitize — build a clean FormData with stripped values only
+      // 4. Turnstile — wait briefly for the token; Formspree rejects sends without one
+      const turnstileToken = await loadTurnstile().then(() => waitForTurnstileToken(8000), () => null);
+      if (!turnstileToken) {
+        secLog.warn('TURNSTILE_NO_TOKEN');
+        formStatus.className = 'form-status error';
+        formStatus.textContent = turnstileToken === null
+          ? 'The security check could not load. Please refresh the page, or email support@knowledgeexcellencecpa.com.'
+          : 'Please complete the security check above, then press Send message again.';
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send message';
+        return;
+      }
+
+      // 5. Sanitize — build a clean FormData with stripped values only
       const cleanData = new FormData();
       cleanData.append('name',    sanitize(document.getElementById('name').value));
       cleanData.append('phone',   sanitize(document.getElementById('phone').value));
       cleanData.append('email',   sanitize(document.getElementById('email').value));
       cleanData.append('service', sanitize(document.getElementById('service').value));
       cleanData.append('message', sanitize(document.getElementById('message').value));
+      cleanData.append('cf-turnstile-response', turnstileToken);
 
       try {
         const res = await fetch(contactForm.action, {
@@ -387,6 +467,7 @@ document.addEventListener('DOMContentLoaded', () => {
         formStatus.className = 'form-status error';
         formStatus.textContent = '❌ Network error. Please email us directly.';
       } finally {
+        resetTurnstile();
         submitBtn.disabled = false;
         submitBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send message';
       }

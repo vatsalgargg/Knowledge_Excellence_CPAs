@@ -46,11 +46,12 @@ const SECURITY_HEADERS = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
   "Content-Security-Policy":
     "default-src 'self'; " +
-    "script-src 'self'; " +
+    "script-src 'self' https://challenges.cloudflare.com; " +
     "style-src 'self'; " +
     "font-src 'self'; " +
     "img-src 'self' data: https://hits.sh; " +
     "media-src 'self'; " +
+    "frame-src https://challenges.cloudflare.com; " +
     "connect-src 'self' https://formspree.io; " +
     "object-src 'none'; " +
     "frame-ancestors 'none'; " +

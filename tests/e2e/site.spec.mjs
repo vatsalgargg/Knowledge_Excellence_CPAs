@@ -4,6 +4,8 @@ import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 const PAGES = ['/', '/privacy', '/terms'];
+// Stand-in for Cloudflare Turnstile: always passes with a fixed token.
+const FAKE_TURNSTILE = 'window.turnstile = { render(el, o) { setTimeout(() => o.callback("test-token"), 50); return "w1"; }, reset() {} };';
 
 // Playwright's WebKit build styles native <select> controls with an inline style
 // attribute of its own, which the CSP reports. The site's markup has none, and
@@ -45,6 +47,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     await page.addInitScript(() => { try { sessionStorage.setItem('kecpa:partner-pass', 'dismissed'); } catch {} });
   }
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, route => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' }));
+  await page.route('https://challenges.cloudflare.com/**', route => route.fulfill({ status: 200, contentType: 'text/javascript', body: FAKE_TURNSTILE }));
 });
 
 async function closePartnerPass(page) {
@@ -239,7 +242,8 @@ test.describe('homepage journeys', () => {
 
   test('contact form blocks invalid input and submits valid input (mocked)', async ({ page }) => {
     let submissions = 0;
-    await page.route('https://formspree.io/**', route => { submissions++; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+    let token = null;
+    await page.route('https://formspree.io/**', route => { submissions++; token = route.request().postData()?.match(/name="cf-turnstile-response"\r\n\r\n([^\r]*)/)?.[1]; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
     await page.goto('/#contact');
     await closePartnerPass(page);
     await page.locator('#submitBtn').click();
@@ -254,6 +258,7 @@ test.describe('homepage journeys', () => {
     await page.locator('#submitBtn').click();
     await expect(page.locator('#formStatus')).not.toBeEmpty({ timeout: 10_000 });
     expect(submissions).toBe(1);
+    expect(token, 'the Turnstile token must be sent').toBe('test-token');
   });
 });
 
