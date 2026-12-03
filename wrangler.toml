@@ -2,11 +2,11 @@ name = 'kecpa'
 compatibility_date = "2026-04-22"
 main = "worker.js"
 
-# Only homepage content negotiation needs the Worker before static assets.
+# Homepage content negotiation and the contact endpoint need the Worker before static assets.
 [assets]
 directory = "./"
 binding = "ASSETS"
-run_worker_first = ["/", "/index", "/index.html"]
+run_worker_first = ["/", "/index", "/index.html", "/api/*"]
 
 # Keep only explicit, redacted application errors; invocation logs contain URLs.
 [observability.logs]

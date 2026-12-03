@@ -621,7 +621,7 @@
                         <h3>Send us a message</h3>
                         <p>We reply to every message within 24 hours.</p>
                     </div>
-                    <form class="contact-form" id="contactForm" action="https://formspree.io/f/xykdrpbe" method="POST"
+                    <form class="contact-form" id="contactForm" action="/api/contact" method="POST"
                         novalidate>
                         <!-- Honeypot: hidden from real users, bots fill this — submission is rejected -->
                         <input type="text" name="_gotcha" class="honeypot" tabindex="-1" autocomplete="off"
@@ -665,6 +665,7 @@
                         </div>
                         <!-- Cloudflare Turnstile: script.js loads it when the form comes near. It stays
                              invisible unless Cloudflare needs the visitor to tick a box. -->
+                        <!-- cspell:disable-next-line -->
                         <div class="turnstile-box" id="turnstileWidget" data-sitekey="0x4AAAAAAGdpFiJoV0lnkwQP"></div>
                         <button type="submit" class="btn btn-primary btn-block" id="submitBtn">
                             <i class="fas fa-paper-plane"></i> Send message

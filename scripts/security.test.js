@@ -91,10 +91,10 @@ test('HTML, markdown and custom 404 behavior remain intact', async () => {
   assert.equal(await missing.text(), 'Not found');
 });
 
-test('direct assets retain cache policy and only homepage routes run Worker first', () => {
+test('direct assets retain cache policy and only homepage and API routes run Worker first', () => {
   const config = readFileSync('wrangler.toml', 'utf8');
   const routes = JSON.parse(config.match(/^run_worker_first = (.+)$/m)[1]);
-  assert.deepEqual(routes, ['/', '/index', '/index.html']);
+  assert.deepEqual(routes, ['/', '/index', '/index.html', '/api/*']);
   const headers = readFileSync('_headers', 'utf8').replace(/\r\n/g, '\n'); // Windows checkouts use CRLF
   assert.match(headers, /\/fonts\/\*\r?\n {2}Cache-Control: public, max-age=31536000, immutable/);
   for (const ext of ['webp', 'png', 'jpg', 'jpeg', 'mp4', 'vtt']) {
@@ -111,4 +111,80 @@ test('CSP allows no third-party styles, fonts or plugins', async () => {
   const response = await worker.fetch(new Request('https://example.com/', { headers: { Accept: 'text/markdown' } }),
     { ASSETS: { fetch: async () => new Response('# md') } });
   assert.equal(response.headers.get('Content-Security-Policy'), csp, 'worker CSP must mirror _headers');
+});
+
+// ── /api/contact: Turnstile check, then Formspree ──────────────────────────
+const SITE = 'https://example.com';
+const ASSETS = { fetch: async () => new Response('asset') };
+function contactRequest(fields, headers = { Origin: SITE }) {
+  const body = new FormData();
+  for (const [k, v] of Object.entries(fields)) body.append(k, v);
+  return new Request(`${SITE}/api/contact`, { method: 'POST', body, headers });
+}
+const VALID = { name: 'Test Person', phone: '+1 555 010 2000', email: 'test@example.com',
+  service: 'Tax Preparation, Advisory &amp; Planning', message: 'Hello', 'cf-turnstile-response': 'tok' };
+function mockUpstream(t, { verify = { success: true, action: 'contact' }, formspree = 200 } = {}) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url: String(url), body: init.body });
+    if (String(url).includes('siteverify')) return Response.json(verify);
+    return Response.json(formspree === 200 ? { ok: true } : { errors: [{ message: 'Rejected upstream' }] }, { status: formspree });
+  });
+  return calls;
+}
+
+test('contact: a verified token is forwarded to Formspree without the token or secret', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const calls = mockUpstream(t);
+  const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 'test-secret' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  assert.match(res.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.get('secret'), 'test-secret');
+  assert.equal(calls[0].body.get('response'), 'tok');
+  assert.match(calls[1].url, /formspree\.io/);
+  assert.equal(calls[1].body.get('email'), 'test@example.com');
+  assert.equal(calls[1].body.get('cf-turnstile-response'), null);
+  assert.equal(calls[1].body.get('secret'), null);
+});
+
+test('contact: rejects a failed, missing or wrong-action token without sending anything', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const verify of [{ success: false, 'error-codes': ['invalid-input-response'] }, { success: true, action: 'other' }]) {
+    const calls = mockUpstream(t, { verify });
+    const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
+    assert.equal(res.status, 403);
+    assert(!calls.some(c => c.url.includes('formspree')));
+  }
+  const calls = mockUpstream(t);
+  const { 'cf-turnstile-response': _drop, ...noToken } = VALID;
+  const res = await worker.fetch(contactRequest(noToken), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
+  assert.equal(res.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test('contact: missing secret, bad origin, wrong method, bad fields and honeypot', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'error', m => logs.push(JSON.parse(m)));
+  const calls = mockUpstream(t);
+  assert.equal((await worker.fetch(contactRequest(VALID), { ASSETS })).status, 503);
+  assert.deepEqual(logs, [{ event: 'TURNSTILE_NOT_CONFIGURED' }]);
+  assert.equal((await worker.fetch(contactRequest(VALID, { Origin: 'https://evil.example' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 403);
+  assert.equal((await worker.fetch(new Request(`${SITE}/api/contact`), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 405);
+  assert.equal((await worker.fetch(contactRequest({ ...VALID, email: 'nope' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 400);
+  assert.equal((await worker.fetch(contactRequest({ ...VALID, service: 'Free money' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 400);
+  const before = calls.length;
+  const trap = await worker.fetch(contactRequest({ ...VALID, _gotcha: 'bot' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
+  assert.equal(trap.status, 200);
+  assert.equal(calls.length, before, 'honeypot must send nothing');
+});
+
+test('contact: a Formspree rejection is reported, not hidden', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  mockUpstream(t, { formspree: 422 });
+  const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).errors[0].message, 'Rejected upstream');
 });

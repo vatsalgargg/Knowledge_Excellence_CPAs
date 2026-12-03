@@ -60,3 +60,6 @@ requestfailed
 temurin
 timedelta
 zizmor
+siteverify
+remoteip
+replyto

@@ -52,11 +52,11 @@ const SECURITY_HEADERS = {
     "img-src 'self' data: https://hits.sh; " +
     "media-src 'self'; " +
     "frame-src https://challenges.cloudflare.com; " +
-    "connect-src 'self' https://formspree.io; " +
+    "connect-src 'self'; " +
     "object-src 'none'; " +
     "frame-ancestors 'none'; " +
     "base-uri 'self'; " +
-    "form-action https://formspree.io; " +
+    "form-action 'self'; " +
     "upgrade-insecure-requests",
   "Cross-Origin-Opener-Policy": "same-origin",
   "X-Permitted-Cross-Domain-Policies": "none",
@@ -78,11 +78,127 @@ const LINK_HEADER = [
   '</.well-known/security.txt>; rel="security"; type="text/plain"',
 ].join(", ");
 
+// ── Contact form: Turnstile check, then forward to Formspree ───────────────
+// The browser posts to /api/contact. The Worker verifies the Turnstile token
+// with the secret (a Worker secret, never in the repo), checks the fields,
+// and only then forwards the message to Formspree. Nothing private is logged.
+const FORMSPREE_ENDPOINT = "https://formspree.io/f/xykdrpbe";
+const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const MAX_BODY_BYTES = 32 * 1024;
+const ALLOWED_SERVICES = new Set([
+  "", "Financial Accounting & Reporting", "Tax Preparation, Advisory & Planning",
+  "Audit Support & Compliance", "Bookkeeping & Payroll", "Virtual CFO & Advisory",
+]);
+
+function json(status, body, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...SECURITY_HEADERS,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...extra,
+    },
+  });
+}
+const fail = (status, message, extra) => json(status, { ok: false, errors: [{ message }] }, extra);
+
+function turnstileSecret(env) {
+  // Accept the usual names, so the dashboard secret works whatever it is called.
+  return env.TURNSTILE_SECRET_KEY || env.TURNSTILE_SECRET || env.TURNSTILE_KEY || env.SECRET_KEY || "";
+}
+
+// The browser HTML-escapes values before sending; undo that for the allowlist check.
+const unescapeHtml = s => s.replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
+
+function checkFields(f) {
+  if (f.name.length < 2 || f.name.length > 200) return "Please enter your full name.";
+  if (f.phone.length < 7 || f.phone.length > 40) return "Please enter a valid phone number.";
+  if (f.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) return "Please enter a valid email address.";
+  if (!ALLOWED_SERVICES.has(unescapeHtml(f.service))) return "Please select a valid service from the list.";
+  if (f.message.length > 6000) return "Your message is too long.";
+  return null;
+}
+
+async function handleContact(request, env, url) {
+  if (request.method !== "POST") return fail(405, "Method not allowed.", { Allow: "POST" });
+  // Only this site's own pages may post here.
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return fail(403, "Forbidden.");
+  if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY_BYTES) return fail(413, "Your message is too long.");
+
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    return fail(400, "The form could not be read. Please try again.");
+  }
+  const field = name => String(form.get(name) ?? "").trim();
+  if (field("_gotcha")) return json(200, { ok: true }); // honeypot: pretend success, send nothing
+
+  const token = field("cf-turnstile-response");
+  if (!token || token.length > 2048) return fail(400, "Please complete the security check, then send again.");
+
+  const secret = turnstileSecret(env);
+  if (!secret) {
+    console.error(JSON.stringify({ event: "TURNSTILE_NOT_CONFIGURED" }));
+    return fail(503, "The form is unavailable right now. Please email support@knowledgeexcellencecpa.com.");
+  }
+
+  let outcome;
+  try {
+    const body = new FormData();
+    body.append("secret", secret);
+    body.append("response", token);
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (ip) body.append("remoteip", ip);
+    outcome = await (await fetch(SITEVERIFY, { method: "POST", body })).json();
+  } catch {
+    console.error(JSON.stringify({ event: "TURNSTILE_VERIFY_UNREACHABLE" }));
+    return fail(502, "The security check could not be completed. Please try again.");
+  }
+  if (!outcome?.success || (outcome.action && outcome.action !== "contact")) {
+    console.error(JSON.stringify({ event: "TURNSTILE_REJECTED", codes: (outcome?.["error-codes"] ?? []).slice(0, 3) }));
+    return fail(403, "The security check failed. Please press Send message again.");
+  }
+
+  const fields = {
+    name: field("name"), phone: field("phone"), email: field("email"),
+    service: field("service"), message: field("message"),
+  };
+  const invalid = checkFields(fields);
+  if (invalid) return fail(400, invalid);
+
+  const out = new FormData();
+  for (const [key, value] of Object.entries(fields)) out.append(key, value);
+  out.append("_replyto", fields.email);
+  let upstream;
+  try {
+    upstream = await fetch(env.FORMSPREE_ENDPOINT || FORMSPREE_ENDPOINT, {
+      method: "POST",
+      body: out,
+      headers: { Accept: "application/json", Referer: `${url.origin}/`, Origin: url.origin },
+    });
+  } catch {
+    console.error(JSON.stringify({ event: "FORMSPREE_UNREACHABLE" }));
+    return fail(502, "Your message could not be sent. Please email support@knowledgeexcellencecpa.com.");
+  }
+  if (upstream.ok) return json(200, { ok: true });
+  console.error(JSON.stringify({ event: "FORMSPREE_REJECTED", status: upstream.status }));
+  const data = await upstream.json().catch(() => ({}));
+  const message = Array.isArray(data.errors) && data.errors[0]?.message
+    ? String(data.errors[0].message).slice(0, 200)
+    : "Your message could not be sent. Please email support@knowledgeexcellencecpa.com.";
+  return fail(upstream.status >= 500 ? 502 : 400, message);
+}
+
 const site = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const accept = request.headers.get("Accept") ?? "";
     const path = url.pathname;
+
+    if (path === "/api/contact") return handleContact(request, env, url);
 
     const isRootPage =
       path === "/" || path === "/index.html" || path === "/index";
@@ -154,7 +270,8 @@ export default {
   async fetch(request, env) {
     try {
       const response = await site.fetch(request, env);
-      if (response.status >= 500) {
+      // /api/contact logs its own failures; this one is for static assets.
+      if (response.status >= 500 && !new URL(request.url).pathname.startsWith("/api/")) {
         console.error(JSON.stringify({ event: "ASSET_SERVER_ERROR", status: response.status }));
       }
       return response;

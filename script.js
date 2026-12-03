@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // ── Form Rate Limiter ─────────────────────────────────────────────────────
-  // Browser convenience only; Formspree must enforce server-side abuse controls.
+  // Browser convenience only; the Worker (/api/contact) enforces Turnstile server-side.
   const RATE_LIMIT_MS = 60_000;
   const RL_KEY = 'kecpa_form_last_submit';
   let lastSubmission = 0;
@@ -312,7 +312,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ── Cloudflare Turnstile ──────────────────────────────────────────────────
   // The script loads only when the form comes near the screen (or gets focus), so it
-  // never costs the first paint. Formspree checks each token with the secret key.
+  // never costs the first paint. The Worker checks each token with the secret key.
   const tsBox = document.getElementById('turnstileWidget');
   let tsLoading = null;
   let tsWidgetId = null;
@@ -419,7 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // 4. Turnstile — wait briefly for the token; Formspree rejects sends without one
+      // 4. Turnstile — wait briefly for the token; the Worker rejects sends without one
       const turnstileToken = await loadTurnstile().then(() => waitForTurnstileToken(8000), () => null);
       if (!turnstileToken) {
         secLog.warn('TURNSTILE_NO_TOKEN');

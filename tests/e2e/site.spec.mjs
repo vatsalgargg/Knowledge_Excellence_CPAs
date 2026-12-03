@@ -243,7 +243,7 @@ test.describe('homepage journeys', () => {
   test('contact form blocks invalid input and submits valid input (mocked)', async ({ page }) => {
     let submissions = 0;
     let token = null;
-    await page.route('https://formspree.io/**', route => { submissions++; token = route.request().postData()?.match(/name="cf-turnstile-response"\r\n\r\n([^\r]*)/)?.[1]; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+    await page.route('**/api/contact', route => { submissions++; token = route.request().postData()?.match(/name="cf-turnstile-response"\r\n\r\n([^\r]*)/)?.[1]; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
     await page.goto('/#contact');
     await closePartnerPass(page);
     await page.locator('#submitBtn').click();
