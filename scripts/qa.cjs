@@ -139,7 +139,7 @@ fs.mkdirSync(output, { recursive: true });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     // Intercept delivery: QA must not send any real email or contact submission.
     let submissions = 0;
-    await page.route('https://formspree.io/**', route => {
+    await page.route('**/api/contact', route => {
       submissions++;
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
     });

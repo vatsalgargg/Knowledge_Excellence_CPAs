@@ -21,7 +21,6 @@ workpaper
 assetsignore
 autoplays
 crossfades
-Formspree
 WCAG
 geolocation
 HSTS
@@ -63,3 +62,4 @@ zizmor
 siteverify
 remoteip
 replyto
+Kolkata

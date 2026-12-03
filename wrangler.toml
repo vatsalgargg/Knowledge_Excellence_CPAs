@@ -13,3 +13,16 @@ run_worker_first = ["/", "/index", "/index.html", "/api/*"]
 enabled = true
 head_sampling_rate = 1
 invocation_logs = false
+
+# Contact form email (Cloudflare Email Service). The binding can only ever send
+# to destination_address, so the form cannot be abused to email anyone else.
+# Setup in the dashboard: Email Service > onboard knowledgeexcellencecpa.com for
+# sending (adds cf-bounce records; the existing MX and mailboxes are untouched),
+# and verify CONTACT_TO under Email Routing > Destination addresses.
+[vars]
+CONTACT_TO = "support@knowledgeexcellencecpa.com"
+CONTACT_FROM = "website@knowledgeexcellencecpa.com"
+
+[[send_email]]
+name = "EMAIL"
+destination_address = "support@knowledgeexcellencecpa.com"

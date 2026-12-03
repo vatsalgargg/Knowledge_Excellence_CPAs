@@ -6,7 +6,7 @@ Static website for **[knowledgeexcellencecpa.com](https://knowledgeexcellencecpa
 
 - Plain HTML, CSS, JavaScript — no framework
 - Hosted on **Cloudflare Pages** via `wrangler.toml`
-- Form submissions via **Formspree**
+- Contact form handled by the Cloudflare Worker (`/api/contact`): Turnstile check, then email via Cloudflare Email Service
 
 ## Files
 

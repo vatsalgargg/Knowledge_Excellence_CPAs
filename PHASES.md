@@ -10,7 +10,7 @@
 - Complete: full-page visual redesign and 3D motion implemented, including mobile and reduced-motion behavior.
 
 ## 3. Security hardening
-- Complete for change scope: source secret-pattern scan had no matches; no new data boundary or dependency. Existing CSP and Formspree endpoint preserved; internal assets excluded.
+- Complete for change scope: source secret-pattern scan had no matches; no new data boundary or dependency. Existing CSP and contact form preserved; internal assets excluded.
 - Browser checks pass for eight widths, copy preservation, navigation, scroll motion, refresh-to-top, validation and mocked form submission, including denied localStorage.
 - No Critical/High findings found in changed code. Client-side cooldown is best effort and is not a server-side abuse control.
 

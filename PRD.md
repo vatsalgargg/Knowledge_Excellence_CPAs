@@ -11,7 +11,7 @@ Redesign the existing Knowledge Excellence CPAs website with an original modern 
 
 ## Scope
 - In scope: full responsive presentation redesign, financial 3D artwork, scroll-linked motion, accessible navigation and contact experience, local preview.
-- Preserve original business copy, contact details, service choices, metadata and Formspree action.
+- Preserve original business copy, contact details, service choices, metadata and the contact form.
 - Out of scope: invented financial metrics, trading functionality and a new backend. User subsequently authorized responsive optimization and a push to GitHub main.
 
 ## Acceptance criteria

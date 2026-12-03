@@ -113,7 +113,7 @@ test('CSP allows no third-party styles, fonts or plugins', async () => {
   assert.equal(response.headers.get('Content-Security-Policy'), csp, 'worker CSP must mirror _headers');
 });
 
-// ── /api/contact: Turnstile check, then Formspree ──────────────────────────
+// ── /api/contact: Turnstile check, then email through the EMAIL binding ────
 const SITE = 'https://example.com';
 const ASSETS = { fetch: async () => new Response('asset') };
 function contactRequest(fields, headers = { Origin: SITE }) {
@@ -121,70 +121,114 @@ function contactRequest(fields, headers = { Origin: SITE }) {
   for (const [k, v] of Object.entries(fields)) body.append(k, v);
   return new Request(`${SITE}/api/contact`, { method: 'POST', body, headers });
 }
-const VALID = { name: 'Test Person', phone: '+1 555 010 2000', email: 'test@example.com',
-  service: 'Tax Preparation, Advisory &amp; Planning', message: 'Hello', 'cf-turnstile-response': 'tok' };
-function mockUpstream(t, { verify = { success: true, action: 'contact' }, formspree = 200 } = {}) {
-  const calls = [];
+const VALID = { name: "Test O'Person", phone: '+1 555 010 2000', email: 'test@example.com',
+  service: 'Tax Preparation, Advisory & Planning', message: 'Hello <b>there</b> & more', 'cf-turnstile-response': 'tok' };
+// Mocks Cloudflare siteverify (global fetch) and the send_email binding.
+function setup(t, { verify = { success: true, action: 'contact' }, sendError = null } = {}) {
+  const verifyCalls = [];
+  const sent = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    calls.push({ url: String(url), body: init.body });
-    if (String(url).includes('siteverify')) return Response.json(verify);
-    return Response.json(formspree === 200 ? { ok: true } : { errors: [{ message: 'Rejected upstream' }] }, { status: formspree });
+    verifyCalls.push({ url: String(url), body: init.body });
+    return Response.json(verify);
   });
-  return calls;
+  const env = {
+    ASSETS,
+    TURNSTILE_SECRET_KEY: 'test-secret',
+    CONTACT_TO: 'inbox@example.com',
+    CONTACT_FROM: 'website@example.com',
+    EMAIL: { send: async msg => { if (sendError) throw sendError; sent.push(msg); return { messageId: 'm1' }; } },
+  };
+  return { env, verifyCalls, sent };
 }
 
-test('contact: a verified token is forwarded to Formspree without the token or secret', async (t) => {
+test('contact: a verified enquiry is emailed to the firm, escaped, with no token or secret', async (t) => {
   t.mock.method(console, 'error', () => {});
-  const calls = mockUpstream(t);
-  const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 'test-secret' });
+  const { env, verifyCalls, sent } = setup(t);
+  const res = await worker.fetch(contactRequest(VALID), env);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true });
   assert.equal(res.headers.get('Cache-Control'), 'no-store');
   assert.match(res.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].body.get('secret'), 'test-secret');
-  assert.equal(calls[0].body.get('response'), 'tok');
-  assert.match(calls[1].url, /formspree\.io/);
-  assert.equal(calls[1].body.get('email'), 'test@example.com');
-  assert.equal(calls[1].body.get('cf-turnstile-response'), null);
-  assert.equal(calls[1].body.get('secret'), null);
+  assert.equal(verifyCalls.length, 1);
+  assert.match(verifyCalls[0].url, /challenges\.cloudflare\.com\/turnstile\/v0\/siteverify/);
+  assert.equal(verifyCalls[0].body.get('secret'), 'test-secret');
+  assert.equal(verifyCalls[0].body.get('response'), 'tok');
+  assert.equal(sent.length, 1);
+  const mail = sent[0];
+  assert.equal(mail.to, 'inbox@example.com');
+  assert.deepEqual(mail.from, { email: 'website@example.com', name: 'KECPA website' });
+  assert.equal(mail.replyTo, 'test@example.com');
+  assert.match(mail.subject, /^New enquiry: Test O'Person · Tax Preparation, Advisory & Planning$/);
+  assert.match(mail.text, /Message:\nHello <b>there<\/b> & more/);
+  assert.match(mail.html, /Hello &lt;b&gt;there&lt;\/b&gt; &amp; more/, 'HTML body must be escaped');
+  assert(!mail.html.includes('<b>there'), 'no raw visitor HTML in the email');
+  for (const part of [mail.text, mail.html, mail.subject]) assert(!part.includes('test-secret'), 'secret must never reach the email');
 });
 
-test('contact: rejects a failed, missing or wrong-action token without sending anything', async (t) => {
+test('contact: values HTML-escaped by an older cached script.js are restored', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { env, sent } = setup(t);
+  const res = await worker.fetch(contactRequest({ ...VALID, name: 'Test O&#x27;Person', service: 'Audit Support &amp; Compliance' }), env);
+  assert.equal(res.status, 200);
+  assert.match(sent[0].subject, /Test O'Person · Audit Support & Compliance/);
+});
+
+test('contact: a failed, wrong-action or missing token sends nothing', async (t) => {
   t.mock.method(console, 'error', () => {});
   for (const verify of [{ success: false, 'error-codes': ['invalid-input-response'] }, { success: true, action: 'other' }]) {
-    const calls = mockUpstream(t, { verify });
-    const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
-    assert.equal(res.status, 403);
-    assert(!calls.some(c => c.url.includes('formspree')));
+    const { env, sent } = setup(t, { verify });
+    assert.equal((await worker.fetch(contactRequest(VALID), env)).status, 403);
+    assert.equal(sent.length, 0);
   }
-  const calls = mockUpstream(t);
+  const { env, verifyCalls, sent } = setup(t);
   const { 'cf-turnstile-response': _drop, ...noToken } = VALID;
-  const res = await worker.fetch(contactRequest(noToken), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
-  assert.equal(res.status, 400);
-  assert.equal(calls.length, 0);
+  assert.equal((await worker.fetch(contactRequest(noToken), env)).status, 400);
+  assert.equal(verifyCalls.length + sent.length, 0);
 });
 
-test('contact: missing secret, bad origin, wrong method, bad fields and honeypot', async (t) => {
+test('contact: bad fields are refused before the token is spent; subject cannot be split', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { env, verifyCalls, sent } = setup(t);
+  for (const bad of [{ email: 'nope' }, { email: 'a@b.com\r\nBcc: x@y.com' }, { service: 'Free money' },
+    { name: 'A' }, { name: 'Robot\r\nBcc: x@y.com' }, { phone: 'call me' }, { message: 'x'.repeat(2001) }]) {
+    const res = await worker.fetch(contactRequest({ ...VALID, ...bad }), env);
+    assert.equal(res.status, 400, JSON.stringify(bad).slice(0, 60));
+  }
+  assert.equal(verifyCalls.length + sent.length, 0, 'invalid input must not reach Cloudflare or the inbox');
+});
+
+test('contact: missing setup, bad origin, wrong method and honeypot', async (t) => {
   const logs = [];
   t.mock.method(console, 'error', m => logs.push(JSON.parse(m)));
-  const calls = mockUpstream(t);
-  assert.equal((await worker.fetch(contactRequest(VALID), { ASSETS })).status, 503);
-  assert.deepEqual(logs, [{ event: 'TURNSTILE_NOT_CONFIGURED' }]);
-  assert.equal((await worker.fetch(contactRequest(VALID, { Origin: 'https://evil.example' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 403);
-  assert.equal((await worker.fetch(new Request(`${SITE}/api/contact`), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 405);
-  assert.equal((await worker.fetch(contactRequest({ ...VALID, email: 'nope' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 400);
-  assert.equal((await worker.fetch(contactRequest({ ...VALID, service: 'Free money' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' })).status, 400);
-  const before = calls.length;
-  const trap = await worker.fetch(contactRequest({ ...VALID, _gotcha: 'bot' }), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
+  const { env, sent } = setup(t);
+  for (const missing of ['TURNSTILE_SECRET_KEY', 'EMAIL', 'CONTACT_TO', 'CONTACT_FROM']) {
+    const partial = { ...env, [missing]: undefined };
+    assert.equal((await worker.fetch(contactRequest(VALID), partial)).status, 503, missing);
+  }
+  assert(logs.every(l => l.event === 'CONTACT_NOT_CONFIGURED'), 'only the redacted setup event is logged');
+  assert.equal((await worker.fetch(contactRequest(VALID, { Origin: 'https://evil.example' }), env)).status, 403);
+  assert.equal((await worker.fetch(new Request(`${SITE}/api/contact`), env)).status, 405);
+  const trap = await worker.fetch(contactRequest({ ...VALID, _gotcha: 'bot' }), env);
   assert.equal(trap.status, 200);
-  assert.equal(calls.length, before, 'honeypot must send nothing');
+  assert.equal(sent.length, 0, 'honeypot must send nothing');
 });
 
-test('contact: a Formspree rejection is reported, not hidden', async (t) => {
-  t.mock.method(console, 'error', () => {});
-  mockUpstream(t, { formspree: 422 });
-  const res = await worker.fetch(contactRequest(VALID), { ASSETS, TURNSTILE_SECRET_KEY: 's' });
-  assert.equal(res.status, 400);
-  assert.equal((await res.json()).errors[0].message, 'Rejected upstream');
+test('contact: an email failure is reported to the visitor and logged by code only', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'error', m => logs.push(JSON.parse(m)));
+  const err = Object.assign(new Error('private detail test@example.com'), { code: 'E_RECIPIENT_NOT_ALLOWED' });
+  const { env } = setup(t, { sendError: err });
+  const res = await worker.fetch(contactRequest(VALID), env);
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).errors[0].message, /support@knowledgeexcellencecpa\.com/);
+  assert.deepEqual(logs, [{ event: 'EMAIL_SEND_FAILED', code: 'E_RECIPIENT_NOT_ALLOWED' }]);
+});
+
+test('contact email binding is locked to the inbox the form sends to', () => {
+  const config = readFileSync('wrangler.toml', 'utf8');
+  const to = config.match(/^CONTACT_TO = "([^"]+)"$/m)?.[1];
+  const locked = config.match(/\[\[send_email\]\]\s+name = "EMAIL"\s+destination_address = "([^"]+)"/)?.[1];
+  assert(to, 'CONTACT_TO must be set');
+  assert.equal(locked, to, 'the EMAIL binding must be restricted to CONTACT_TO');
+  assert.match(config.match(/^CONTACT_FROM = "([^"]+)"$/m)?.[1] ?? '', /@knowledgeexcellencecpa\.com$/);
 });

@@ -54,23 +54,6 @@ document.addEventListener('DOMContentLoaded', () => {
     catch { /* Private browsers can block storage; retain this session's cooldown. */ }
   }
 
-  // ── Input Sanitizer ───────────────────────────────────────────────────────
-  // Strips all HTML tags, script-injectable characters, and dangerous patterns
-  // from a string before it is sent anywhere. Defense against XSS / script injection.
-  function sanitize(str) {
-    if (typeof str !== 'string') return '';
-    return str
-      .replace(/</g, '&lt;')          // block < (HTML tags / script injection)
-      .replace(/>/g, '&gt;')          // block >
-      .replace(/&(?!amp;|lt;|gt;|quot;|#\d+;)/g, '&amp;') // escape stray &
-      .replace(/"/g, '&quot;')        // block attribute injection
-      .replace(/'/g, '&#x27;')        // block attribute injection
-      .replace(/`/g, '&#x60;')        // block template literal injection
-      .replace(/javascript:/gi, '')   // block javascript: URIs
-      .replace(/on\w+\s*=/gi, '')     // block inline event handlers (onclick= etc.)
-      .trim();
-  }
-
   // ── Field Validators ──────────────────────────────────────────────────────
   // Each returns null if valid, or an error string if invalid.
   const ALLOWED_SERVICES = [
@@ -432,13 +415,13 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // 5. Sanitize — build a clean FormData with stripped values only
+      // 5. Build the payload: plain trimmed values; the Worker escapes them for the email
       const cleanData = new FormData();
-      cleanData.append('name',    sanitize(document.getElementById('name').value));
-      cleanData.append('phone',   sanitize(document.getElementById('phone').value));
-      cleanData.append('email',   sanitize(document.getElementById('email').value));
-      cleanData.append('service', sanitize(document.getElementById('service').value));
-      cleanData.append('message', sanitize(document.getElementById('message').value));
+      cleanData.append('name',    document.getElementById('name').value.trim());
+      cleanData.append('phone',   document.getElementById('phone').value.trim());
+      cleanData.append('email',   document.getElementById('email').value.trim());
+      cleanData.append('service', document.getElementById('service').value.trim());
+      cleanData.append('message', document.getElementById('message').value.trim());
       cleanData.append('cf-turnstile-response', turnstileToken);
 
       try {

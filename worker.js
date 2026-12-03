@@ -78,13 +78,15 @@ const LINK_HEADER = [
   '</.well-known/security.txt>; rel="security"; type="text/plain"',
 ].join(", ");
 
-// ── Contact form: Turnstile check, then forward to Formspree ───────────────
+// ── Contact form backend ───────────────────────────────────────────────────
 // The browser posts to /api/contact. The Worker verifies the Turnstile token
-// with the secret (a Worker secret, never in the repo), checks the fields,
-// and only then forwards the message to Formspree. Nothing private is logged.
-const FORMSPREE_ENDPOINT = "https://formspree.io/f/xykdrpbe";
+// with the secret (a Worker secret, never in the repo), checks the fields, and
+// emails the enquiry to the firm through Cloudflare Email Service (the EMAIL
+// send_email binding in wrangler.toml). No third party sees the message.
+// Nothing private is logged: events carry codes only, never names or text.
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const MAX_BODY_BYTES = 32 * 1024;
+const FALLBACK = "Your message could not be sent. Please email support@knowledgeexcellencecpa.com.";
 const ALLOWED_SERVICES = new Set([
   "", "Financial Accounting & Reporting", "Tax Preparation, Advisory & Planning",
   "Audit Support & Compliance", "Bookkeeping & Payroll", "Virtual CFO & Advisory",
@@ -108,16 +110,46 @@ function turnstileSecret(env) {
   return env.TURNSTILE_SECRET_KEY || env.TURNSTILE_SECRET || env.TURNSTILE_KEY || env.SECRET_KEY || "";
 }
 
-// The browser HTML-escapes values before sending; undo that for the allowlist check.
-const unescapeHtml = s => s.replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
+// Older cached copies of script.js HTML-escaped values before sending; undo that.
+const unescapeHtml = s => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+  .replace(/&#x27;/g, "'").replace(/&#x60;/g, "`").replace(/&amp;/g, "&");
+const escapeHtml = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+// One line, no control characters: safe for a subject line.
+// eslint-disable-next-line no-control-regex -- stripping control characters is the point
+const oneLine = s => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 
 function checkFields(f) {
-  if (f.name.length < 2 || f.name.length > 200) return "Please enter your full name.";
-  if (f.phone.length < 7 || f.phone.length > 40) return "Please enter a valid phone number.";
-  if (f.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) return "Please enter a valid email address.";
-  if (!ALLOWED_SERVICES.has(unescapeHtml(f.service))) return "Please select a valid service from the list.";
-  if (f.message.length > 6000) return "Your message is too long.";
+  if (f.name.length < 2 || f.name.length > 80 || !/^[\p{L}\s'.-]+$/u.test(f.name)) return "Please enter your full name (letters only).";
+  if (f.phone.length < 7 || f.phone.length > 20 || !/^\+?[0-9\s()-]+$/.test(f.phone)) return "Please enter a valid phone number.";
+  if (f.email.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(f.email)) return "Please enter a valid email address.";
+  if (!ALLOWED_SERVICES.has(f.service)) return "Please select a valid service from the list.";
+  if (f.message.length > 2000) return "Your message must be 2,000 characters or fewer.";
   return null;
+}
+
+function buildEmail(f, env) {
+  const service = f.service || "Not specified";
+  const sent = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST";
+  const rows = [["Name", f.name], ["Email", f.email], ["Phone", f.phone], ["Service", service], ["Received", sent]];
+  const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n") +
+    `\n\nMessage:\n${f.message || "(no message)"}\n\nReply to this email to answer ${f.name} directly.\n`;
+  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f1ea;font-family:Arial,Helvetica,sans-serif;color:#1d3a44">
+<table role="presentation" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:8px;border-collapse:separate;padding:24px">
+<tr><td style="font-size:18px;font-weight:bold;padding-bottom:16px">New enquiry from the website</td></tr>
+${rows.map(([k, v]) => `<tr><td style="padding:4px 0;font-size:14px"><strong style="display:inline-block;width:90px;color:#62665e">${k}</strong>${escapeHtml(v)}</td></tr>`).join("\n")}
+<tr><td style="padding-top:16px;font-size:14px;color:#62665e"><strong>Message</strong></td></tr>
+<tr><td style="padding-top:6px;font-size:14px;line-height:1.5;white-space:pre-wrap">${escapeHtml(f.message || "(no message)")}</td></tr>
+<tr><td style="padding-top:20px;font-size:12px;color:#62665e">Reply to this email to answer ${escapeHtml(f.name)} directly.</td></tr>
+</table></body></html>`;
+  return {
+    from: { email: env.CONTACT_FROM, name: "KECPA website" },
+    to: env.CONTACT_TO,
+    replyTo: f.email,
+    subject: oneLine(`New enquiry: ${f.name} · ${service}`).slice(0, 200),
+    text,
+    html,
+  };
 }
 
 async function handleContact(request, env, url) {
@@ -133,17 +165,25 @@ async function handleContact(request, env, url) {
   } catch {
     return fail(400, "The form could not be read. Please try again.");
   }
-  const field = name => String(form.get(name) ?? "").trim();
+  const field = name => unescapeHtml(String(form.get(name) ?? "")).trim();
   if (field("_gotcha")) return json(200, { ok: true }); // honeypot: pretend success, send nothing
 
   const token = field("cf-turnstile-response");
   if (!token || token.length > 2048) return fail(400, "Please complete the security check, then send again.");
 
   const secret = turnstileSecret(env);
-  if (!secret) {
-    console.error(JSON.stringify({ event: "TURNSTILE_NOT_CONFIGURED" }));
+  if (!secret || !env.EMAIL || !env.CONTACT_TO || !env.CONTACT_FROM) {
+    console.error(JSON.stringify({ event: "CONTACT_NOT_CONFIGURED", turnstile: !!secret, email: !!env.EMAIL }));
     return fail(503, "The form is unavailable right now. Please email support@knowledgeexcellencecpa.com.");
   }
+
+  // Check the fields first: a bad field should not spend the visitor's token.
+  const fields = {
+    name: field("name"), phone: field("phone"), email: field("email"),
+    service: field("service"), message: field("message"),
+  };
+  const invalid = checkFields(fields);
+  if (invalid) return fail(400, invalid);
 
   let outcome;
   try {
@@ -162,34 +202,13 @@ async function handleContact(request, env, url) {
     return fail(403, "The security check failed. Please press Send message again.");
   }
 
-  const fields = {
-    name: field("name"), phone: field("phone"), email: field("email"),
-    service: field("service"), message: field("message"),
-  };
-  const invalid = checkFields(fields);
-  if (invalid) return fail(400, invalid);
-
-  const out = new FormData();
-  for (const [key, value] of Object.entries(fields)) out.append(key, value);
-  out.append("_replyto", fields.email);
-  let upstream;
   try {
-    upstream = await fetch(env.FORMSPREE_ENDPOINT || FORMSPREE_ENDPOINT, {
-      method: "POST",
-      body: out,
-      headers: { Accept: "application/json", Referer: `${url.origin}/`, Origin: url.origin },
-    });
-  } catch {
-    console.error(JSON.stringify({ event: "FORMSPREE_UNREACHABLE" }));
-    return fail(502, "Your message could not be sent. Please email support@knowledgeexcellencecpa.com.");
+    await env.EMAIL.send(buildEmail(fields, env));
+  } catch (err) {
+    console.error(JSON.stringify({ event: "EMAIL_SEND_FAILED", code: typeof err?.code === "string" ? err.code : "UNKNOWN" }));
+    return fail(502, FALLBACK);
   }
-  if (upstream.ok) return json(200, { ok: true });
-  console.error(JSON.stringify({ event: "FORMSPREE_REJECTED", status: upstream.status }));
-  const data = await upstream.json().catch(() => ({}));
-  const message = Array.isArray(data.errors) && data.errors[0]?.message
-    ? String(data.errors[0].message).slice(0, 200)
-    : "Your message could not be sent. Please email support@knowledgeexcellencecpa.com.";
-  return fail(upstream.status >= 500 ? 502 : 400, message);
+  return json(200, { ok: true });
 }
 
 const site = {
