@@ -13,6 +13,8 @@
 !/robots.txt
 !/sitemap.xml
 !/llms.txt
+# IndexNow key (Bing, Yandex and others): proves this site owns its URL submissions.
+!/a39d37d6afb4adce6530c86f786e9661.txt
 # Wrangler reads _headers and _redirects as metadata, not public assets.
 !/.well-known/
 !/.well-known/security.txt

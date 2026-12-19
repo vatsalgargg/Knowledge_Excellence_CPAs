@@ -8,7 +8,7 @@ import worker from '../worker.js';
 test('deployment allowlist excludes internal, nested and future secret files', () => {
   const publicFiles = ['index.html', 'index.css', 'script.js', 'privacy.html', 'terms.html',
     '404.html', '404.css', 'logo.png', 'logo-modified.png', 'og-image.jpg', 'robots.txt',
-    'sitemap.xml', 'llms.txt', '.well-known/security.txt',
+    'sitemap.xml', 'llms.txt', 'a39d37d6afb4adce6530c86f786e9661.txt', '.well-known/security.txt',
     'financial-hero.webp', 'financial-hero-small.webp',
     'financial-accounting.webp', 'financial-accounting-small.webp',
     'financial-advisory.webp', 'financial-advisory-small.webp',
